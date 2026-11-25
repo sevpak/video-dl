@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Local video downloader: paste a link, get the file. Thin web UI over yt-dlp.
 
-Run: python3 app.py   then open http://127.0.0.1:8765
+Run: double-click "Video DL.app" (build it with ./make_app.sh), or .venv/bin/python app.py
+Closing the window quits the app and stops any running download.
 """
 import html
 import subprocess
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-HOST, PORT = "127.0.0.1", 8765  # localhost only, never exposed to the network
+HOST, PORT = "127.0.0.1", 0  # localhost only; real port picked at startup
+PROCS = set()  # running yt-dlp processes, killed when the window closes
 OUT_DIR = Path.home() / "Downloads"
 BROWSERS = {"", "safari", "firefox", "chromium"}  # cookie sources for videos that need *your* login
 
@@ -66,10 +69,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"<body style='font:13px monospace;white-space:pre-wrap'>")
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        PROCS.add(proc)
         for line in proc.stdout:
             self.wfile.write(html.escape(line).encode())
             self.wfile.write(b"<script>scrollTo(0,1e9)</script>")
             self.wfile.flush()
+        PROCS.discard(proc)
         msg = "\n✅ Done" if proc.wait() == 0 else f"\n❌ Failed (exit {proc.returncode})"
         self.wfile.write(f"<b>{msg}</b>".encode())
 
@@ -98,5 +103,12 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["test"]:
         demo()
     else:
-        print(f"Open http://{HOST}:{PORT}")
-        ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+        import webview  # pywebview: native macOS window (WebKit), lives in .venv
+
+        server = ThreadingHTTPServer((HOST, 0), Handler)
+        PORT = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        webview.create_window("Video DL", f"http://{HOST}:{PORT}", width=820, height=640)
+        webview.start()  # blocks until the window is closed
+        for p in list(PROCS):
+            p.terminate()
