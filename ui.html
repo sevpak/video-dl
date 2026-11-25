@@ -548,7 +548,7 @@ const selectedQuality = () => (S.info?.qualities || []).find((q) => q.height ===
 
 function renderQualities() {
   const list = S.info?.qualities || [];
-  const on = !audioMode() && list.length > 1;
+  const on = !audioMode() && list.length > 0;  // one option still tells you what you'll get
   show("quality", on);
   if (!on) return;
   $("q-list").replaceChildren(...list.map((q) => {
@@ -624,7 +624,7 @@ async function download() {
   $("go").disabled = true; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = true;
   renderQualities();  // lock the picker while downloading
   $("fname").disabled = true;
-  const r = await api.download(job, S.url, $("cookies").value, S.audio, q ? q.height : null,
+  const r = await api.download(job, S.url, $("cookies").value, S.audio, q ? q.format : null,
                                $("fname").value.trim() || S.info.title);
   if (r && r.error) finish({ ok: false, error: r.error });
 }

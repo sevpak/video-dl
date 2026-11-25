@@ -7,6 +7,7 @@ Self-check: python3 app.py test
 """
 import base64
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -69,14 +70,21 @@ def glob_escape(s):
     return "".join(f"[{c}]" if c in "*?[" else c for c in s)
 
 
-def build_cmd(url, cookies="", audio=False, height=None, name=None):
-    """yt-dlp argv; list form so nothing passes through a shell."""
+FORMAT_ID = re.compile(r"\w[\w.\-]*(\+\w[\w.\-]*)?")  # e.g. "299+140", "mp4-1080p"; never "-x"
+
+
+def build_cmd(url, cookies="", audio=False, fmt=None, name=None):
+    """yt-dlp argv; list form so nothing passes through a shell.
+    `fmt` is the exact format (e.g. "299+140") the quality picker resolved."""
     extra = check(url, cookies)
+    if fmt and not FORMAT_ID.fullmatch(fmt):
+        raise ValueError("Unknown quality")
+    video = ["-f", fmt, "--merge-output-format", "mp4"] if fmt else video_fmt()
     name = safe_name(name)
     # "%" is template syntax in -o, so a literal % in the name is doubled
     out = name.replace("%", "%%") + ".%(ext)s" if name else "%(title).150B [%(id)s].%(ext)s"
     return ["yt-dlp", "--newline", "--no-playlist", "--no-warnings", "-P", str(OUT_DIR),
-            "-o", out, *OUTPUT, *(AUDIO_FMT if audio else video_fmt(height)), *extra,
+            "-o", out, *OUTPUT, *(AUDIO_FMT if audio else video), *extra,
             "--", url]  # "--" stops a URL being read as an option
 
 
@@ -100,29 +108,43 @@ def parse_line(line):
 CODEC_PREF = (("avc1", "h264"), ("vp09", "vp9"), ("av01",))  # codec families; mirrors -S vcodec:h264
 
 
+def height_of(f):
+    """Height from `height`, a 'WxH' resolution, or a '1080p' label (many sites only give those)."""
+    if f.get("height"):
+        return int(f["height"])
+    m = re.search(r"\d+x(\d+)", f.get("resolution") or "")
+    if m:
+        return int(m[1])
+    m = re.search(r"(?<!\d)(\d{3,4})p", f"{f.get('format_id') or ''} {f.get('format_note') or ''}")
+    return int(m[1]) if m else None
+
+
 def qualities(info):
-    """One entry per available resolution, best first, with the streams yt-dlp would pick
-    for it (video + AAC audio) so the UI can show a size and a smooth progress bar."""
+    """One entry per available resolution, best first, with the exact streams to fetch for it
+    (video + AAC audio when the video has no sound), a size, and whether QuickTime plays it.
+    A missing codec means 'unknown', not 'none': many sites don't report codecs."""
     fmts = info.get("formats") or []
-    has = lambda f, k: (f.get(k) or "none") != "none"
+    codec = lambda f, k: f.get(k) or ""           # "" = unknown, "none" = absent
     size = lambda f: f.get("filesize") or f.get("filesize_approx")
-    vids = [f for f in fmts if f.get("height") and has(f, "vcodec")]
-    auds = [f for f in fmts if not has(f, "vcodec") and has(f, "acodec")]
+    vids = [f for f in fmts if codec(f, "vcodec") != "none" and f.get("ext") != "mhtml" and height_of(f)]
+    auds = [f for f in fmts if codec(f, "vcodec") == "none" and codec(f, "acodec") not in ("", "none")]
     audio = next((f for f in reversed(auds) if f["acodec"].startswith("mp4a")), auds[-1] if auds else None)
-    rank = lambda f: next((i for i, fam in enumerate(CODEC_PREF) if f["vcodec"].startswith(fam)), len(CODEC_PREF))
+    rank = lambda f: next((i for i, fam in enumerate(CODEC_PREF) if codec(f, "vcodec").startswith(fam)), len(CODEC_PREF))
     out = []
-    for h in sorted({f["height"] for f in vids}, reverse=True):
-        at = [f for f in vids if f["height"] == h]
+    for h in sorted({height_of(f) for f in vids}, reverse=True):
+        at = [f for f in vids if height_of(f) == h]
         # yt-dlp lists worst->best, so among the preferred codec take the last one with a known size
         best = min(rank(f) for f in at)
         pick = [f for f in at if rank(f) == best]
         v = next((f for f in reversed(pick) if size(f)), pick[-1])
-        a = audio if not has(v, "acodec") else None
+        a = audio if codec(v, "acodec") == "none" else None
+        vc = codec(v, "vcodec")
         out.append({
             "height": h,
             "fps": max(round(f.get("fps") or 0) for f in at),
+            "format": f"{v['format_id']}+{a['format_id']}" if a else v["format_id"],
             "sizes": [size(v), size(a)] if a else [size(v)],
-            "quicktime": v["vcodec"].startswith(("avc1", "h264")),
+            "quicktime": vc.startswith(("avc1", "h264")) or (not vc and v.get("ext") == "mp4"),
         })
     return out
 
@@ -181,11 +203,10 @@ class Api:
             "thumb": fetch_thumb(info.get("thumbnail")),
         }
 
-    def download(self, job, url, cookies="", audio=False, height=None, name=None):
+    def download(self, job, url, cookies="", audio=False, fmt=None, name=None):
         try:
             name = safe_name(name)
-            cmd = build_cmd(url, cookies, audio, int(height) if height else None,
-                            unique_name(OUT_DIR, name) if name else None)
+            cmd = build_cmd(url, cookies, audio, fmt, unique_name(OUT_DIR, name) if name else None)
         except ValueError as e:
             return {"error": str(e)}
         threading.Thread(target=self._run, args=(job, cmd), daemon=True).start()
@@ -300,23 +321,40 @@ def demo():
     assert parse_line("VDL_FILE: /a b/c.mp4\n") == {"kind": "file", "path": "/a b/c.mp4"}
     assert parse_line("ERROR: [youtube] x: Private video")["message"] == "[youtube] x: Private video"
     assert parse_line("[youtube] Extracting URL") is None
-    assert "res:720,vcodec:h264,acodec:m4a" in build_cmd("https://x.com/v", height=720)
+    assert "299+140" in build_cmd("https://x.com/v", fmt="299+140")
+    for bad in ("best; rm", "a b", "-x"):
+        try:
+            build_cmd("https://x.com/v", fmt=bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
     assert "res,vcodec:h264,acodec:m4a" in build_cmd("https://x.com/v")
     q = qualities({"formats": [
-        {"vcodec": "none", "acodec": "opus", "filesize": 9},
-        {"vcodec": "none", "acodec": "mp4a.40.2", "filesize": 10},
-        {"height": 1080, "fps": 60, "vcodec": "vp9", "acodec": "none", "filesize": 300},
-        {"height": 1080, "fps": 60, "vcodec": "avc1.64", "acodec": "none", "filesize": 500},
-        {"height": 2160, "vcodec": "av01.0", "acodec": "none", "filesize": 900},
-        {"height": 2160, "vcodec": "vp9", "acodec": "none", "filesize": 1200},
-        {"height": 2160, "vcodec": "vp09.00.51", "acodec": "none"},  # same codec, no size: skip
-        {"height": 360, "fps": 30, "vcodec": "avc1", "acodec": "mp4a", "filesize": 50},  # combined
-        {"height": 27, "vcodec": "none", "acodec": "none"},  # storyboard
+        {"format_id": "o", "vcodec": "none", "acodec": "opus", "filesize": 9},
+        {"format_id": "a", "vcodec": "none", "acodec": "mp4a.40.2", "filesize": 10},
+        {"format_id": "v1", "height": 1080, "fps": 60, "vcodec": "vp9", "acodec": "none", "filesize": 300},
+        {"format_id": "h1", "height": 1080, "fps": 60, "vcodec": "avc1.64", "acodec": "none", "filesize": 500},
+        {"format_id": "av", "height": 2160, "vcodec": "av01.0", "acodec": "none", "filesize": 900},
+        {"format_id": "vp9", "height": 2160, "vcodec": "vp9", "acodec": "none", "filesize": 1200},
+        {"format_id": "vp9b", "height": 2160, "vcodec": "vp09.00.51", "acodec": "none"},  # same codec, no size: skip
+        {"format_id": "c360", "height": 360, "fps": 30, "vcodec": "avc1", "acodec": "mp4a", "filesize": 50},  # combined
+        {"format_id": "sb", "height": 27, "vcodec": "none", "acodec": "none"},  # storyboard
     ]})
     assert [x["height"] for x in q] == [2160, 1080, 360]
     assert q[0]["sizes"] == [1200, 10] and not q[0]["quicktime"]  # VP9 beats AV1, like yt-dlp
     assert q[1]["sizes"] == [500, 10] and q[1]["quicktime"] and q[1]["fps"] == 60
     assert q[2]["sizes"] == [50]  # already has audio
+    assert q[0]["format"] == "vp9+a" and q[2]["format"] == "c360"
+    # a site that reports no codecs and labels quality only in the format id / resolution
+    g = qualities({"formats": [
+        {"format_id": "mp4-240p", "ext": "mp4", "url": "u", "filesize": 27},
+        {"format_id": "mp4-1080p", "ext": "mp4", "url": "u", "filesize": 455},
+        {"format_id": "hd", "ext": "mp4", "resolution": "1280x720"},
+        {"format_id": "sb0", "ext": "mhtml", "height": 90, "vcodec": "none"},
+    ]})
+    assert [(x["height"], x["format"], x["quicktime"]) for x in g] == [
+        (1080, "mp4-1080p", True), (720, "hd", True), (240, "mp4-240p", True)]
+    assert g[0]["sizes"] == [455]  # unknown acodec: assume it has sound, no extra audio
     assert qualities({}) == []
     assert stream_sizes({"requested_formats": [{"filesize": 9}, {"filesize_approx": 1}]}, False) == [9, 1]
     assert stream_sizes({"filesize": 5}, False) == [5] and stream_sizes({}, True) == [None]
