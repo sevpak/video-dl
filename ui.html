@@ -80,6 +80,7 @@ main {
   flex: 1; overflow-y: auto; overflow-x: hidden;
   padding: 6px 32px 32px; display: flex; flex-direction: column; gap: 18px;
 }
+main > * { flex-shrink: 0; }  /* scroll when content is tall; never squash it */
 
 /* The link field is the hero. */
 .field {
@@ -218,6 +219,26 @@ body.dropping .slot { border-color: var(--accent); background: color-mix(in srgb
 .error p { margin: 0; -webkit-user-select: text; user-select: text; }
 .error .hint { color: rgb(var(--ink) / .62); margin-top: 4px; font-size: 13px; }
 
+/* Quality picker */
+.quality { display: flex; flex-direction: column; gap: 8px; }
+.q-list {
+  display: flex; gap: 6px; overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+.q-list::-webkit-scrollbar { display: none; }
+.q {
+  flex: none; border: 0; border-radius: 12px; padding: 8px 14px; min-width: 76px; text-align: left; cursor: default;
+  background: rgb(var(--ink) / .07); transition: background .2s, color .2s, box-shadow .2s;
+}
+.q:hover { background: rgb(var(--ink) / .12); }
+.q b { display: block; font: 650 15px/1.2 var(--display); font-variant-numeric: tabular-nums; }
+.q span { display: block; min-height: 16px; font-size: 12px; color: rgb(var(--ink) / .55); font-variant-numeric: tabular-nums; }
+.q[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 18px -8px var(--accent); }
+.q[aria-checked="true"] span { color: inherit; opacity: .8; }
+.q:disabled { opacity: .5; }
+.q-note { margin: 0; font-size: 12.5px; color: rgb(var(--ink) / .6); }
+
 /* Controls */
 .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .controls .login { margin-left: auto; }
@@ -347,6 +368,11 @@ body.dropping .drop { opacity: 1; transform: none; }
         <p id="byline"></p>
       </div>
     </section>
+
+    <div class="quality" id="quality" hidden>
+      <div class="q-list" id="q-list" role="radiogroup" aria-label="Quality"></div>
+      <p class="q-note" id="q-note" hidden></p>
+    </div>
 
     <div class="error" id="error" role="alert" hidden>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
@@ -493,6 +519,38 @@ function renderInfo(info) {
   }
 }
 
+/* ---------- quality ---------- */
+function qLabel(q) {
+  const name = q.height >= 4320 ? "8K" : q.height >= 2160 ? "4K" : `${q.height}p`;
+  return q.fps > 30 ? `${name}${q.fps}` : name;
+}
+const qSize = (q) => (q.sizes.every((n) => n > 0) ? bytes(q.sizes.reduce((a, b) => a + b, 0)) : "");
+const selectedQuality = () => (S.info?.qualities || []).find((q) => q.height === S.height) || null;
+
+function renderQualities() {
+  const list = S.info?.qualities || [];
+  const on = !audioMode() && list.length > 1;
+  show("quality", on);
+  if (!on) return;
+  $("q-list").replaceChildren(...list.map((q) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "q"; b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(q.height === S.height));
+    const label = document.createElement("b"); label.textContent = qLabel(q);
+    const size = document.createElement("span"); size.textContent = qSize(q);
+    b.append(label, size);
+    b.disabled = !!S.job;
+    b.onclick = () => { S.height = q.height; renderQualities(); };
+    return b;
+  }));
+  const q = selectedQuality();
+  const qt = list.find((x) => x.quicktime);
+  $("q-note").textContent = q && !q.quicktime
+    ? `${qLabel(q)} won't play in QuickTime, but IINA and VLC play it.` + (qt ? ` ${qLabel(qt)} and lower play everywhere.` : "")
+    : "";
+  show("q-note", !!$("q-note").textContent);
+}
+
 /* ---------- flow ---------- */
 let probeSeq = 0;
 async function find(url) {
@@ -501,7 +559,7 @@ async function find(url) {
   if (!isLink(url)) { showError("That doesn't look like a web link.", "Copy the address from your browser's address bar and paste it here."); return; }
   $("url").value = url; S.url = url; S.info = null;
   const seq = ++probeSeq;
-  show("hello", false); show("error", false); show("chip", false); show("controls", false); show("dl", false);
+  show("hello", false); show("error", false); show("chip", false); show("controls", false); show("dl", false); show("quality", false);
   show("card", true); setShot("loading"); setProgress(0);
   $("img-base").hidden = $("img-color").hidden = true; show("ph", false); show("len", false);
   $("title").innerHTML = '<span class="skeleton" style="width:72%"></span>';
@@ -518,6 +576,9 @@ async function find(url) {
     return;
   }
   S.info = info; renderInfo(info);
+  const qs = info.qualities || [];
+  S.height = (qs.find((q) => q.quicktime) || qs[0] || {}).height || null;
+  renderQualities();
   show("controls", true); show("dl", true); updateDlLabel();
 }
 
@@ -529,7 +590,8 @@ function updateDlLabel() {
 async function download() {
   if (!S.info || S.job) return;
   const job = String(Date.now());
-  const sizes = audioMode() ? [null] : (S.info.sizes || [null]);
+  const q = audioMode() ? null : selectedQuality();
+  const sizes = audioMode() ? [null] : (q ? q.sizes : S.info.sizes || [null]);
   const known = sizes.every((n) => n > 0);
   S.weights = known ? sizes.map((n) => n / sizes.reduce((a, b) => a + b, 0))
     : sizes.length === 2 ? [.88, .12] : sizes.map(() => 1 / sizes.length);
@@ -538,7 +600,8 @@ async function download() {
   setProgress(0); setShot("running"); $("rate").textContent = "Starting…";
   $("dl").textContent = "Cancel"; $("dl").classList.replace("primary", "quiet");
   $("go").disabled = true; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = true;
-  const r = await api.download(job, S.url, $("cookies").value, S.audio);
+  renderQualities();  // lock the picker while downloading
+  const r = await api.download(job, S.url, $("cookies").value, S.audio, q ? q.height : null);
   if (r && r.error) finish({ ok: false, error: r.error });
 }
 
@@ -548,6 +611,7 @@ function finish(ev) {
   S.job = null;
   $("dl").classList.replace("quiet", "primary"); updateDlLabel();
   $("go").disabled = false; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = false;
+  renderQualities();
   if (ok) {
     setProgress(1); setShot("done");
     $("done-text").textContent = S.audio ? "Audio downloaded" : "Video downloaded";
@@ -633,7 +697,7 @@ $("dl").addEventListener("click", () => (S.job ? api.cancel(S.job) : download())
 $("reveal").addEventListener("click", () => (S.file ? api.reveal(S.file) : api.open_folder()));
 $("open-folder").addEventListener("click", () => whenReady.then(() => api.open_folder()));
 for (const el of document.querySelectorAll("input[name=fmt]")) el.addEventListener("change", () => {
-  updateDlLabel();
+  updateDlLabel(); renderQualities();
   if (S.info && !S.job && $("shot").classList.contains("done")) setShot(null);
 });
 

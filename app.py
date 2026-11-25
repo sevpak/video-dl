@@ -18,10 +18,16 @@ from urllib.parse import urlparse
 OUT_DIR = Path.home() / "Downloads"
 UI = Path(__file__).with_name("ui.html")
 BROWSERS = {"", "safari", "firefox", "chromium"}  # cookie sources for videos that need *your* login
-VIDEO_FMT = ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
 AUDIO_FMT = ["-x", "--audio-format", "mp3"]
-PROGRESS = ("download:VDLP %(progress.downloaded_bytes)s "
-            "%(progress.total_bytes,progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s")
+# Machine-readable output. --print makes yt-dlp quiet, so --progress keeps these coming.
+# The path is printed by yt-dlp itself: no --exec, because every fork() in yt-dlp's
+# Python can hit a macOS crash in the child (SIGSEGV in Network's atfork handler).
+OUTPUT = ["--progress",
+          "--progress-template", "download:VDLP %(info.format_id)s %(progress.downloaded_bytes)s "
+          "%(progress.total_bytes,progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s",
+          "--progress-template", "postprocess:VDLPP %(progress.postprocessor)s %(progress.status)s",
+          "--print", "after_move:VDL_FILE: %(filepath)s"]
+CONVERTERS = {"Merger", "ExtractAudio", "VideoConvertor", "VideoRemuxer"}
 
 
 def check(url, cookies):
@@ -33,12 +39,18 @@ def check(url, cookies):
     return ["--cookies-from-browser", cookies] if cookies else []
 
 
-def build_cmd(url, cookies="", audio=False):
+def video_fmt(height=None):
+    """Best video up to `height` (None = best overall). At equal resolution prefer H.264 + AAC,
+    which QuickTime plays; above 1080p YouTube only has VP9/AV1, so those are used there."""
+    res = f"res:{int(height)}" if height else "res"
+    return ["-f", "bv*+ba/b", "-S", f"{res},vcodec:h264,acodec:m4a", "--merge-output-format", "mp4"]
+
+
+def build_cmd(url, cookies="", audio=False, height=None):
     """yt-dlp argv; list form so nothing passes through a shell."""
     extra = check(url, cookies)
     return ["yt-dlp", "--newline", "--no-playlist", "--no-warnings", "-P", str(OUT_DIR),
-            "-o", "%(title).150B [%(id)s].%(ext)s", "--progress-template", PROGRESS,
-            "--exec", "echo VDL_FILE:", *(AUDIO_FMT if audio else VIDEO_FMT), *extra,
+            "-o", "%(title).150B [%(id)s].%(ext)s", *OUTPUT, *(AUDIO_FMT if audio else video_fmt(height)), *extra,
             "--", url]  # "--" stops a URL being read as an option
 
 
@@ -46,17 +58,47 @@ def parse_line(line):
     """Turn one yt-dlp output line into an event for the UI, or None."""
     if line.startswith("VDLP "):
         num = lambda s: None if s in ("NA", "None") else float(s)
-        done, total, speed, eta = (num(x) for x in line.split()[1:5])
-        return {"kind": "progress", "done": done, "total": total, "speed": speed, "eta": eta}
+        fmt, *rest = line.split()[1:6]
+        done, total, speed, eta = (num(x) for x in rest)
+        return {"kind": "progress", "fmt": fmt, "done": done, "total": total, "speed": speed, "eta": eta}
     if line.startswith("VDL_FILE: "):
         return {"kind": "file", "path": line[len("VDL_FILE: "):].strip()}
-    if line.startswith("[download] Destination:"):
-        return {"kind": "stream"}
-    if line.startswith(("[Merger]", "[ExtractAudio]", "[VideoConvertor]")):
-        return {"kind": "finishing"}
+    if line.startswith("VDLPP "):
+        name, status = (line.split() + ["", ""])[1:3]
+        return {"kind": "finishing"} if name in CONVERTERS and status == "started" else None
     if line.startswith("ERROR:"):
         return {"kind": "error", "message": line[6:].strip()}
     return None
+
+
+CODEC_PREF = (("avc1", "h264"), ("vp09", "vp9"), ("av01",))  # codec families; mirrors -S vcodec:h264
+
+
+def qualities(info):
+    """One entry per available resolution, best first, with the streams yt-dlp would pick
+    for it (video + AAC audio) so the UI can show a size and a smooth progress bar."""
+    fmts = info.get("formats") or []
+    has = lambda f, k: (f.get(k) or "none") != "none"
+    size = lambda f: f.get("filesize") or f.get("filesize_approx")
+    vids = [f for f in fmts if f.get("height") and has(f, "vcodec")]
+    auds = [f for f in fmts if not has(f, "vcodec") and has(f, "acodec")]
+    audio = next((f for f in reversed(auds) if f["acodec"].startswith("mp4a")), auds[-1] if auds else None)
+    rank = lambda f: next((i for i, fam in enumerate(CODEC_PREF) if f["vcodec"].startswith(fam)), len(CODEC_PREF))
+    out = []
+    for h in sorted({f["height"] for f in vids}, reverse=True):
+        at = [f for f in vids if f["height"] == h]
+        # yt-dlp lists worst->best, so among the preferred codec take the last one with a known size
+        best = min(rank(f) for f in at)
+        pick = [f for f in at if rank(f) == best]
+        v = next((f for f in reversed(pick) if size(f)), pick[-1])
+        a = audio if not has(v, "acodec") else None
+        out.append({
+            "height": h,
+            "fps": max(round(f.get("fps") or 0) for f in at),
+            "sizes": [size(v), size(a)] if a else [size(v)],
+            "quicktime": v["vcodec"].startswith(("avc1", "h264")),
+        })
+    return out
 
 
 def stream_sizes(info, audio):
@@ -87,6 +129,7 @@ class Api:
     def __init__(self):
         self._window = None
         self._procs = {}
+        self._cancelled = set()
 
     def clipboard(self):
         return subprocess.run(["pbpaste"], capture_output=True, text=True).stdout.strip()[:2000]
@@ -94,7 +137,7 @@ class Api:
     def probe(self, url, cookies="", audio=False):
         try:
             cmd = ["yt-dlp", "-J", "--no-playlist", "--no-warnings",
-                   *(AUDIO_FMT if audio else VIDEO_FMT)[:2], *check(url, cookies), "--", url]
+                   *(AUDIO_FMT if audio else video_fmt())[:4], *check(url, cookies), "--", url]
         except ValueError as e:
             return {"error": str(e)}
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
@@ -108,12 +151,13 @@ class Api:
             "domain": (info.get("webpage_url_domain") or urlparse(url).netloc).removeprefix("www."),
             "duration": info.get("duration"),
             "sizes": stream_sizes(info, audio),
+            "qualities": qualities(info),
             "thumb": fetch_thumb(info.get("thumbnail")),
         }
 
-    def download(self, job, url, cookies="", audio=False):
+    def download(self, job, url, cookies="", audio=False, height=None):
         try:
-            cmd = build_cmd(url, cookies, audio)
+            cmd = build_cmd(url, cookies, audio, int(height) if height else None)
         except ValueError as e:
             return {"error": str(e)}
         threading.Thread(target=self._run, args=(job, cmd), daemon=True).start()
@@ -122,11 +166,16 @@ class Api:
     def _run(self, job, cmd):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self._procs[job] = proc
-        last = 0.0
+        last, fmt, saved = 0.0, None, None
         for line in proc.stdout:
             ev = parse_line(line) or {"kind": "log"}
             ev["line"] = line.rstrip()
+            if ev["kind"] == "file":
+                saved = ev["path"]
             if ev["kind"] == "progress":
+                if ev["fmt"] != fmt:  # a new stream (e.g. video, then audio) started
+                    fmt = ev["fmt"]
+                    self._emit(job, {"kind": "stream"})
                 now = time.monotonic()
                 final = ev["done"] is not None and ev["done"] == ev["total"]
                 if now - last < 0.08 and not final:
@@ -135,7 +184,10 @@ class Api:
             self._emit(job, ev)
         code = proc.wait()
         self._procs.pop(job, None)
-        self._emit(job, {"kind": "done", "ok": code == 0, "cancelled": code < 0})
+        cancelled = job in self._cancelled
+        # yt-dlp prints the path only once the file is final, so a crash after that is harmless
+        ok = not cancelled and (code == 0 or bool(saved and Path(saved).exists()))
+        self._emit(job, {"kind": "done", "ok": ok, "cancelled": cancelled, "code": code})
 
     def _emit(self, job, ev):
         if self._window:
@@ -144,6 +196,7 @@ class Api:
     def cancel(self, job):
         proc = self._procs.get(job)
         if proc:
+            self._cancelled.add(job)
             proc.terminate()
 
     def reveal(self, path):
@@ -202,11 +255,32 @@ def demo():
             raise AssertionError(bad)
         except ValueError:
             pass
-    assert parse_line("VDLP 50 100 2000.5 3\n") == {"kind": "progress", "done": 50, "total": 100, "speed": 2000.5, "eta": 3}
-    assert parse_line("VDLP 50 NA NA NA")["total"] is None
+    assert parse_line("VDLP 137 50 100 2000.5 3\n") == {"kind": "progress", "fmt": "137", "done": 50, "total": 100, "speed": 2000.5, "eta": 3}
+    assert parse_line("VDLP 137 50 NA NA NA")["total"] is None
+    assert parse_line("VDLPP Merger started") == {"kind": "finishing"}
+    assert parse_line("VDLPP MoveFiles started") is None and parse_line("VDLPP Merger finished") is None
+    assert "--exec" not in build_cmd("https://x.com/v")
     assert parse_line("VDL_FILE: /a b/c.mp4\n") == {"kind": "file", "path": "/a b/c.mp4"}
     assert parse_line("ERROR: [youtube] x: Private video")["message"] == "[youtube] x: Private video"
     assert parse_line("[youtube] Extracting URL") is None
+    assert "res:720,vcodec:h264,acodec:m4a" in build_cmd("https://x.com/v", height=720)
+    assert "res,vcodec:h264,acodec:m4a" in build_cmd("https://x.com/v")
+    q = qualities({"formats": [
+        {"vcodec": "none", "acodec": "opus", "filesize": 9},
+        {"vcodec": "none", "acodec": "mp4a.40.2", "filesize": 10},
+        {"height": 1080, "fps": 60, "vcodec": "vp9", "acodec": "none", "filesize": 300},
+        {"height": 1080, "fps": 60, "vcodec": "avc1.64", "acodec": "none", "filesize": 500},
+        {"height": 2160, "vcodec": "av01.0", "acodec": "none", "filesize": 900},
+        {"height": 2160, "vcodec": "vp9", "acodec": "none", "filesize": 1200},
+        {"height": 2160, "vcodec": "vp09.00.51", "acodec": "none"},  # same codec, no size: skip
+        {"height": 360, "fps": 30, "vcodec": "avc1", "acodec": "mp4a", "filesize": 50},  # combined
+        {"height": 27, "vcodec": "none", "acodec": "none"},  # storyboard
+    ]})
+    assert [x["height"] for x in q] == [2160, 1080, 360]
+    assert q[0]["sizes"] == [1200, 10] and not q[0]["quicktime"]  # VP9 beats AV1, like yt-dlp
+    assert q[1]["sizes"] == [500, 10] and q[1]["quicktime"] and q[1]["fps"] == 60
+    assert q[2]["sizes"] == [50]  # already has audio
+    assert qualities({}) == []
     assert stream_sizes({"requested_formats": [{"filesize": 9}, {"filesize_approx": 1}]}, False) == [9, 1]
     assert stream_sizes({"filesize": 5}, False) == [5] and stream_sizes({}, True) == [None]
     assert "window.vdl = {" in UI.read_text()  # the page's receiver for _emit
