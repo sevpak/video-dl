@@ -46,11 +46,37 @@ def video_fmt(height=None):
     return ["-f", "bv*+ba/b", "-S", f"{res},vcodec:h264,acodec:m4a", "--merge-output-format", "mp4"]
 
 
-def build_cmd(url, cookies="", audio=False, height=None):
+def safe_name(name):
+    """A file name macOS accepts: no slashes/colons/control chars, not hidden, <= 200 bytes."""
+    name = "".join("-" if c in "/:" else c for c in str(name or "") if c.isprintable())
+    name = " ".join(name.split()).strip(" .")
+    while len(name.encode()) > 200:
+        name = name[:-1]
+    return name.rstrip(" .")
+
+
+def unique_name(folder, name):
+    """'name', or 'name 2', 'name 3'... so we never collide with an existing file.
+    (yt-dlp would treat a same-named file as already downloaded and skip.)"""
+    taken = lambda n: any(folder.glob(glob_escape(n) + ".*"))
+    n, i = name, 2
+    while taken(n):
+        n, i = f"{name} {i}", i + 1
+    return n
+
+
+def glob_escape(s):
+    return "".join(f"[{c}]" if c in "*?[" else c for c in s)
+
+
+def build_cmd(url, cookies="", audio=False, height=None, name=None):
     """yt-dlp argv; list form so nothing passes through a shell."""
     extra = check(url, cookies)
+    name = safe_name(name)
+    # "%" is template syntax in -o, so a literal % in the name is doubled
+    out = name.replace("%", "%%") + ".%(ext)s" if name else "%(title).150B [%(id)s].%(ext)s"
     return ["yt-dlp", "--newline", "--no-playlist", "--no-warnings", "-P", str(OUT_DIR),
-            "-o", "%(title).150B [%(id)s].%(ext)s", *OUTPUT, *(AUDIO_FMT if audio else video_fmt(height)), *extra,
+            "-o", out, *OUTPUT, *(AUDIO_FMT if audio else video_fmt(height)), *extra,
             "--", url]  # "--" stops a URL being read as an option
 
 
@@ -155,9 +181,11 @@ class Api:
             "thumb": fetch_thumb(info.get("thumbnail")),
         }
 
-    def download(self, job, url, cookies="", audio=False, height=None):
+    def download(self, job, url, cookies="", audio=False, height=None, name=None):
         try:
-            cmd = build_cmd(url, cookies, audio, int(height) if height else None)
+            name = safe_name(name)
+            cmd = build_cmd(url, cookies, audio, int(height) if height else None,
+                            unique_name(OUT_DIR, name) if name else None)
         except ValueError as e:
             return {"error": str(e)}
         threading.Thread(target=self._run, args=(job, cmd), daemon=True).start()
@@ -260,6 +288,15 @@ def demo():
     assert parse_line("VDLPP Merger started") == {"kind": "finishing"}
     assert parse_line("VDLPP MoveFiles started") is None and parse_line("VDLPP Merger finished") is None
     assert "--exec" not in build_cmd("https://x.com/v")
+    assert safe_name(" ../My: video/\x07 cut.  ") == "-My- video- cut"
+    assert safe_name("...") == "" and len(safe_name("é" * 300).encode()) <= 200
+    assert "100%% real.%(ext)s" in build_cmd("https://x.com/v", name="100% real")
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        assert unique_name(d, "clip") == "clip"
+        (d / "clip.mp4").touch(); (d / "clip 2.mp3").touch(); (d / "a[1].mp4").touch()
+        assert unique_name(d, "clip") == "clip 3" and unique_name(d, "a[1]") == "a[1] 2"
     assert parse_line("VDL_FILE: /a b/c.mp4\n") == {"kind": "file", "path": "/a b/c.mp4"}
     assert parse_line("ERROR: [youtube] x: Private video")["message"] == "[youtube] x: Private video"
     assert parse_line("[youtube] Extracting URL") is None

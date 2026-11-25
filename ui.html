@@ -239,6 +239,19 @@ body.dropping .slot { border-color: var(--accent); background: color-mix(in srgb
 .q:disabled { opacity: .5; }
 .q-note { margin: 0; font-size: 12.5px; color: rgb(var(--ink) / .6); }
 
+/* Save as */
+.saveas {
+  display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 44px; border-radius: 13px;
+  background: var(--well); box-shadow: inset 0 0 0 1px var(--well-edge); cursor: text;
+}
+.saveas:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+.saveas > span { flex: none; font-size: 13px; color: rgb(var(--ink) / .55); }
+.saveas input {
+  flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 0;
+  font: 600 14px var(--text); -webkit-user-select: text; user-select: text;
+}
+.saveas .ext { color: rgb(var(--ink) / .45); font-weight: 600; }
+
 /* Controls */
 .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .controls .login { margin-left: auto; }
@@ -373,6 +386,12 @@ body.dropping .drop { opacity: 1; transform: none; }
       <div class="q-list" id="q-list" role="radiogroup" aria-label="Quality"></div>
       <p class="q-note" id="q-note" hidden></p>
     </div>
+
+    <label class="saveas" id="saveas" hidden>
+      <span>Save as</span>
+      <input id="fname" spellcheck="false" aria-label="File name">
+      <span class="ext" id="fext">.mp4</span>
+    </label>
 
     <div class="error" id="error" role="alert" hidden>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
@@ -559,7 +578,7 @@ async function find(url) {
   if (!isLink(url)) { showError("That doesn't look like a web link.", "Copy the address from your browser's address bar and paste it here."); return; }
   $("url").value = url; S.url = url; S.info = null;
   const seq = ++probeSeq;
-  show("hello", false); show("error", false); show("chip", false); show("controls", false); show("dl", false); show("quality", false);
+  show("hello", false); show("error", false); show("chip", false); show("controls", false); show("dl", false); show("quality", false); show("saveas", false);
   show("card", true); setShot("loading"); setProgress(0);
   $("img-base").hidden = $("img-color").hidden = true; show("ph", false); show("len", false);
   $("title").innerHTML = '<span class="skeleton" style="width:72%"></span>';
@@ -576,12 +595,15 @@ async function find(url) {
     return;
   }
   S.info = info; renderInfo(info);
+  $("fname").value = info.title.replace(/[\/:]/g, "-");
+  show("saveas", true); updateExt();
   const qs = info.qualities || [];
   S.height = (qs.find((q) => q.quicktime) || qs[0] || {}).height || null;
   renderQualities();
   show("controls", true); show("dl", true); updateDlLabel();
 }
 
+function updateExt() { $("fext").textContent = audioMode() ? ".mp3" : ".mp4"; }
 function updateDlLabel() {
   if (S.job) return;
   $("dl").textContent = audioMode() ? "Download audio" : "Download video";
@@ -601,7 +623,9 @@ async function download() {
   $("dl").textContent = "Cancel"; $("dl").classList.replace("primary", "quiet");
   $("go").disabled = true; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = true;
   renderQualities();  // lock the picker while downloading
-  const r = await api.download(job, S.url, $("cookies").value, S.audio, q ? q.height : null);
+  $("fname").disabled = true;
+  const r = await api.download(job, S.url, $("cookies").value, S.audio, q ? q.height : null,
+                               $("fname").value.trim() || S.info.title);
   if (r && r.error) finish({ ok: false, error: r.error });
 }
 
@@ -611,7 +635,7 @@ function finish(ev) {
   S.job = null;
   $("dl").classList.replace("quiet", "primary"); updateDlLabel();
   $("go").disabled = false; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = false;
-  renderQualities();
+  renderQualities(); $("fname").disabled = false;
   if (ok) {
     setProgress(1); setShot("done");
     $("done-text").textContent = S.audio ? "Audio downloaded" : "Video downloaded";
@@ -656,7 +680,8 @@ function addRecent(info, path) {
   const thumb = document.createElement(info.thumb ? "img" : "div");
   thumb.className = "thumb"; if (info.thumb) { thumb.src = info.thumb; thumb.alt = ""; }
   const box = document.createElement("div"); box.className = "name";
-  const t = document.createElement("div"); t.textContent = info.title;
+  const t = document.createElement("div");
+  t.textContent = path ? path.split("/").pop() : info.title;
   const small = document.createElement("small");
   small.textContent = [S.audio ? "MP3" : "MP4", clock(info.duration)].filter(Boolean).join(", ");
   box.append(t, small);
@@ -683,6 +708,7 @@ $("form").addEventListener("submit", (e) => {
   const url = $("url").value.trim();
   if (S.info && url === S.url && !S.job) download(); else find(url);
 });
+$("fname").addEventListener("keydown", (e) => { if (e.key === "Enter" && !S.job) download(); });
 $("cookies").addEventListener("change", () => { if (!S.info && S.url && !S.job) find(S.url); });
 $("url").addEventListener("paste", (e) => {
   const text = e.clipboardData.getData("text");
@@ -697,7 +723,7 @@ $("dl").addEventListener("click", () => (S.job ? api.cancel(S.job) : download())
 $("reveal").addEventListener("click", () => (S.file ? api.reveal(S.file) : api.open_folder()));
 $("open-folder").addEventListener("click", () => whenReady.then(() => api.open_folder()));
 for (const el of document.querySelectorAll("input[name=fmt]")) el.addEventListener("change", () => {
-  updateDlLabel(); renderQualities();
+  updateDlLabel(); renderQualities(); updateExt();
   if (S.info && !S.job && $("shot").classList.contains("done")) setShot(null);
 });
 
