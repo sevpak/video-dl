@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Video DL</title>
+<style>
+@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+:root {
+  --ink: 18 23 42;
+  --surface: 255 255 255;
+  --tint: rgba(246, 247, 251, .42);
+  --well: rgba(255, 255, 255, .62);
+  --well-edge: rgba(18, 23, 42, .10);
+  --ambient: .38;
+  --accent: #3d6bff;
+  --accent-ink: #fff;
+  --ok: #1f9d55;
+  --display: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
+  --text: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: 240 243 250;
+    --surface: 30 33 44;
+    --tint: rgba(18, 20, 28, .38);
+    --well: rgba(255, 255, 255, .07);
+    --well-edge: rgba(255, 255, 255, .10);
+    --ambient: .55;
+    --ok: #4ade80;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; }
+body {
+  font: 14px/1.45 var(--text);
+  color: rgb(var(--ink));
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none; user-select: none;
+  overflow: hidden;
+}
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
+
+/* Ambient light: the video's own thumbnail, blurred huge behind the glass. */
+.ambient {
+  position: fixed; inset: -20%; z-index: -2;
+  background:
+    radial-gradient(32% 30% at 26% 22%, rgb(61 107 255 / .30), transparent 70%),
+    radial-gradient(30% 26% at 78% 84%, rgb(255 201 60 / .20), transparent 70%);
+}
+.ambient img {
+  width: 100%; height: 100%; object-fit: cover;
+  filter: blur(80px) saturate(1.9);
+  opacity: 0; transition: opacity 1.2s var(--ease);
+}
+.ambient img.on { opacity: var(--ambient); }
+body::before { /* keeps text legible over any thumbnail */
+  content: ""; position: fixed; inset: 0; z-index: -1; background: var(--tint);
+}
+
+.titlebar {
+  height: 52px; display: flex; align-items: center; justify-content: center;
+  position: relative; flex: none;
+}
+.titlebar h1 { margin: 0; font: 600 13px var(--text); color: rgb(var(--ink) / .62); }
+.icon-btn {
+  position: absolute; right: 14px; top: 11px;
+  width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent;
+  display: grid; place-items: center; color: rgb(var(--ink) / .62); cursor: default;
+}
+.icon-btn:hover { background: rgb(var(--ink) / .08); color: rgb(var(--ink)); }
+
+.app { height: 100%; display: flex; flex-direction: column; }
+main {
+  flex: 1; overflow-y: auto; overflow-x: hidden;
+  padding: 6px 32px 32px; display: flex; flex-direction: column; gap: 18px;
+}
+
+/* The link field is the hero. */
+.field {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 20px; border-radius: 20px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--well-edge), 0 10px 30px -12px rgb(0 0 0 / .25);
+  transition: box-shadow .2s;
+}
+.field:focus-within { box-shadow: inset 0 0 0 2px var(--accent), 0 14px 40px -14px var(--accent); }
+.field input {
+  flex: 1; min-width: 0; border: 0; background: none; outline: none;
+  font: 500 19px/1.2 var(--display); padding: 12px 0;
+  -webkit-user-select: text; user-select: text;
+}
+.field input::placeholder { color: rgb(var(--ink) / .38); }
+
+.btn {
+  border: 0; border-radius: 13px; padding: 0 18px; height: 44px; cursor: default;
+  font: 600 15px var(--display); white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 8px;
+  transition: transform .12s var(--ease), filter .2s, background .3s;
+}
+.btn:active { transform: scale(.97); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); box-shadow: 0 8px 22px -10px var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.quiet { background: rgb(var(--ink) / .08); }
+.btn.quiet:hover { background: rgb(var(--ink) / .13); }
+.btn[disabled] { opacity: .45; pointer-events: none; }
+
+.chip {
+  align-self: flex-start; margin-top: -8px;
+  display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+  border: 0; border-radius: 999px; padding: 7px 14px 7px 10px; cursor: default;
+  background: rgb(var(--ink) / .07); font-size: 13px; color: rgb(var(--ink) / .75);
+}
+.chip:hover { background: rgb(var(--ink) / .12); color: rgb(var(--ink)); }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip b { font-weight: 600; color: rgb(var(--ink)); }
+
+/* Empty state: the frame the video will land in. */
+.hello { display: flex; flex-direction: column; gap: 16px; }
+.slot {
+  aspect-ratio: 16 / 9; border-radius: 18px; display: grid; place-content: center; justify-items: center; gap: 14px;
+  border: 1.5px dashed rgb(var(--ink) / .2); background: rgb(var(--ink) / .035);
+  color: rgb(var(--ink) / .62); text-align: center; transition: border-color .2s, background .2s;
+}
+.slot p { margin: 0; font: 600 17px var(--display); color: rgb(var(--ink) / .78); }
+.slot small { font-size: 13px; }
+body.dropping .slot { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.sites { margin: 0; color: rgb(var(--ink) / .55); font-size: 13px; max-width: 58ch; }
+.hello kbd {
+  font: 600 12px var(--text); padding: 2px 6px; border-radius: 6px;
+  background: rgb(var(--ink) / .08); color: rgb(var(--ink) / .8);
+}
+
+/* The shot: thumbnail that develops from grey to colour as the download runs. */
+.card { display: flex; flex-direction: column; gap: 14px; }
+.card.enter { animation: rise .5s var(--ease) both; }
+.card.enter .meta { animation: rise .5s .07s var(--ease) both; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+
+.shot {
+  --p: 0;
+  position: relative; aspect-ratio: 16 / 9; border-radius: 18px; overflow: hidden;
+  background: rgb(var(--ink) / .08);
+  box-shadow: 0 24px 50px -24px rgb(0 0 0 / .55), inset 0 0 0 1px rgb(255 255 255 / .06);
+  transition: --p .35s linear;
+}
+.shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shot .base { transition: filter .6s var(--ease); }
+.shot.running .base, .shot.done .base { filter: grayscale(1) brightness(.42) contrast(1.05); }
+.shot .color { clip-path: inset(0 calc((1 - var(--p)) * 100%) 0 0); visibility: hidden; }
+.shot.running .color, .shot.done .color { visibility: visible; }
+.shot .edge {
+  position: absolute; top: 0; bottom: 0; width: 2px; left: calc(var(--p) * 100% - 1px);
+  background: #fff; box-shadow: 0 0 22px 6px var(--accent), 0 0 4px 1px #fff;
+  opacity: 0; transition: opacity .3s;
+}
+.shot.running .edge { opacity: .9; }
+.shot .placeholder {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  background: radial-gradient(120% 90% at 30% 20%, var(--accent), #10142a 75%);
+}
+.shot .len {
+  position: absolute; right: 12px; bottom: 12px; padding: 3px 8px; border-radius: 8px;
+  background: rgb(0 0 0 / .62); color: #fff; font: 600 12px var(--text);
+  font-variant-numeric: tabular-nums; transition: opacity .3s;
+}
+.shot.running .len, .shot.done .len { opacity: 0; }
+
+.overlay {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 4px; color: #fff;
+  text-shadow: 0 2px 24px rgb(0 0 0 / .5); opacity: 0; transition: opacity .4s;
+  pointer-events: none;
+}
+.shot.running .overlay, .shot.done .overlay { opacity: 1; }
+.shot.done .overlay { pointer-events: auto; background: radial-gradient(70% 70% at 50% 50%, rgb(0 0 0 / .45), rgb(0 0 0 / .2)); }
+.pct { font: 700 76px/1 var(--display); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.pct small { font-size: .42em; font-weight: 600; margin-left: 2px; opacity: .8; }
+.rate { font: 500 14px var(--text); opacity: .85; font-variant-numeric: tabular-nums; min-height: 20px; }
+.check {
+  width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center;
+  background: rgb(255 255 255 / .18); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  margin-bottom: 8px;
+}
+.check path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: draw .5s .15s var(--ease) forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.overlay .btn.glass {
+  margin-top: 12px; background: rgb(255 255 255 / .2); color: #fff; text-shadow: none;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.overlay .btn.glass:hover { background: rgb(255 255 255 / .3); }
+
+.shot.loading::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .16) 50%, transparent 70%);
+  background-size: 250% 100%; animation: sheen 1.3s linear infinite;
+}
+@keyframes sheen { from { background-position: 120% 0; } to { background-position: -130% 0; } }
+
+.meta h2 {
+  margin: 0; font: 650 21px/1.25 var(--display); letter-spacing: -.01em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  -webkit-user-select: text; user-select: text;
+}
+.meta p { margin: 4px 0 0; color: rgb(var(--ink) / .62); }
+.skeleton { display: block; height: 18px; border-radius: 6px; background: rgb(var(--ink) / .09); }
+
+.error {
+  display: flex; gap: 12px; align-items: flex-start; padding: 16px 18px; border-radius: 16px;
+  background: rgb(220 50 50 / .12); color: rgb(var(--ink));
+}
+.error svg { flex: none; margin-top: 2px; color: #e5484d; }
+.error p { margin: 0; -webkit-user-select: text; user-select: text; }
+.error .hint { color: rgb(var(--ink) / .62); margin-top: 4px; font-size: 13px; }
+
+/* Controls */
+.controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.controls .login { margin-left: auto; }
+.btn.wide { width: 100%; justify-content: center; height: 50px; font-size: 16px; border-radius: 15px; }
+.seg {
+  position: relative; display: inline-grid; grid-template-columns: 1fr 1fr;
+  padding: 3px; border-radius: 12px; background: rgb(var(--ink) / .08);
+}
+.seg::before {
+  content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
+  border-radius: 9px; background: rgb(var(--surface)); box-shadow: 0 1px 4px rgb(0 0 0 / .18);
+  transition: transform .28s var(--ease);
+}
+.seg:has(#fmt-audio:checked)::before { transform: translateX(100%); }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg label { position: relative; padding: 7px 16px; font-weight: 600; font-size: 13px; text-align: center; cursor: default; }
+.seg input:focus-visible + label { outline: 2.5px solid var(--accent); outline-offset: 1px; border-radius: 9px; }
+.login { display: inline-flex; align-items: center; gap: 6px; color: rgb(var(--ink) / .62); font-size: 13px; }
+.login select {
+  border: 0; border-radius: 9px; padding: 6px 26px 6px 10px; background: rgb(var(--ink) / .08);
+  font-weight: 600; font-size: 13px; color: rgb(var(--ink)); -webkit-appearance: none; appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 9px center;
+}
+
+details.log summary {
+  font-size: 13px; color: rgb(var(--ink) / .5); cursor: default; list-style: none; width: max-content;
+}
+details.log summary::before { content: "▸ "; }
+details.log[open] summary::before { content: "▾ "; }
+details.log pre {
+  margin: 8px 0 0; max-height: 160px; overflow: auto; padding: 12px; border-radius: 12px;
+  background: rgb(0 0 0 / .18); font: 11.5px/1.5 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap; word-break: break-all; -webkit-user-select: text; user-select: text;
+}
+
+/* Recent downloads */
+.recent h3 { margin: 6px 0 8px; font: 600 15px var(--display); }
+.recent ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.recent li {
+  display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 12px;
+  animation: rise .45s var(--ease) both;
+}
+.recent li:hover { background: rgb(var(--ink) / .06); }
+.recent .thumb {
+  width: 64px; aspect-ratio: 16/9; border-radius: 7px; flex: none; object-fit: cover;
+  background: rgb(var(--ink) / .1);
+}
+.recent .name { flex: 1; min-width: 0; }
+.recent .name div { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent .name small { color: rgb(var(--ink) / .55); font-size: 12px; }
+.recent .btn { height: 32px; font-size: 13px; padding: 0 12px; border-radius: 9px; }
+
+/* Drag a link onto the window */
+.drop {
+  position: fixed; inset: 10px; border-radius: 22px; z-index: 5; pointer-events: none;
+  border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
+  display: grid; place-items: center; font: 650 22px var(--display); color: rgb(var(--ink));
+  opacity: 0; transform: scale(.98); transition: opacity .18s, transform .18s var(--ease);
+}
+body.dropping .drop { opacity: 1; transform: none; }
+
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body>
+<div class="ambient" aria-hidden="true"><img id="ambient" alt=""></div>
+
+<div class="app">
+  <header class="titlebar pywebview-drag-region">
+    <h1 class="pywebview-drag-region">Video DL</h1>
+    <button class="icon-btn" id="open-folder" title="Open Downloads folder" aria-label="Open Downloads folder">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.2h7.5A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <form class="field" id="form" autocomplete="off">
+      <input id="url" type="url" placeholder="Paste a video link" aria-label="Video link" spellcheck="false" autofocus>
+      <button class="btn primary" id="go" type="submit">Find video</button>
+    </form>
+
+    <button class="chip" id="chip" type="button" hidden>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M16 5h1.5A2.5 2.5 0 0 1 20 7.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 18.5v-11A2.5 2.5 0 0 1 6.5 5H8"/></svg>
+      <span>Use copied link <b id="chip-host"></b></span>
+    </button>
+
+    <section class="hello" id="hello">
+      <div class="slot">
+        <svg width="56" height="56" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M18 16h28a4 4 0 0 1 3.3 6.3L35.3 42.6a4 4 0 0 1-6.6 0L14.7 22.3A4 4 0 0 1 18 16z" fill="var(--accent)"/>
+          <rect x="16" y="49" width="32" height="5" rx="2.5" fill="#ffc93c"/>
+        </svg>
+        <p>Paste a link or drop one here</p>
+        <small>Press <kbd>⌘V</kbd> anywhere in this window</small>
+      </div>
+      <p class="sites">Works with YouTube, Vimeo, X, TikTok, Reddit, Twitch, and about a thousand other sites. Files save to your Downloads folder.</p>
+    </section>
+
+    <section class="card" id="card" hidden>
+      <div class="shot" id="shot">
+        <img class="base" id="img-base" alt="">
+        <img class="color" id="img-color" alt="">
+        <div class="placeholder" id="ph" hidden>
+          <svg width="64" height="64" viewBox="0 0 24 24" fill="rgba(255,255,255,.9)"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>
+        </div>
+        <div class="edge"></div>
+        <span class="len" id="len" hidden></span>
+        <div class="overlay" id="overlay" aria-live="polite">
+          <div id="ov-run">
+            <div class="pct"><span id="pct">0</span><small>%</small></div>
+            <div class="rate" id="rate"></div>
+          </div>
+          <div id="ov-done" hidden style="display:flex;flex-direction:column;align-items:center">
+            <div class="check"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+            <div class="rate" id="done-text">Downloaded</div>
+            <button class="btn glass" id="reveal" type="button">Show in Finder</button>
+          </div>
+        </div>
+      </div>
+      <div class="meta">
+        <h2 id="title"></h2>
+        <p id="byline"></p>
+      </div>
+    </section>
+
+    <div class="error" id="error" role="alert" hidden>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
+      <div><p id="error-msg"></p><p class="hint" id="error-hint"></p></div>
+    </div>
+
+    <div class="controls" id="controls" hidden>
+      <div class="seg" role="radiogroup" aria-label="Format">
+        <input type="radio" name="fmt" id="fmt-video" value="video" checked><label for="fmt-video">Video</label>
+        <input type="radio" name="fmt" id="fmt-audio" value="audio"><label for="fmt-audio">Audio only</label>
+      </div>
+      <label class="login">Sign in with
+        <select id="cookies" aria-label="Use your login from a browser">
+          <option value="">No browser</option><option value="safari">Safari</option>
+          <option value="firefox">Firefox</option><option value="chromium">Chromium</option>
+        </select>
+      </label>
+    </div>
+    <button class="btn primary wide" id="dl" type="button" hidden>Download</button>
+
+    <details class="log" id="log-box" hidden><summary>Details</summary><pre id="log"></pre></details>
+
+    <section class="recent" id="recent" hidden>
+      <h3>Downloaded this session</h3>
+      <ul id="recent-list"></ul>
+    </section>
+  </main>
+</div>
+<div class="drop" aria-hidden="true">Drop to use this link</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const S = { url: "", info: null, job: null, file: null, stream: -1, overall: 0, weights: [1] };
+let api = null;
+const whenReady = new Promise((res) => {
+  if (window.pywebview && window.pywebview.api) res();
+  else window.addEventListener("pywebviewready", res);
+}).then(() => (api = window.pywebview.api));
+
+/* ---------- helpers ---------- */
+const isLink = (s) => /^https?:\/\/[^\s]+\.[^\s]+$/i.test(s.trim());
+const audioMode = () => $("fmt-audio").checked;
+function clock(sec) {
+  if (!sec && sec !== 0) return "";
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = String(sec % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+function bytes(n) {
+  if (!n) return "";
+  const u = ["B", "KB", "MB", "GB"]; let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(n < 10 && i ? 1 : 0)} ${u[i]}`;
+}
+function timeLeft(eta) {
+  if (eta == null) return "";
+  if (eta < 5) return "Almost done";
+  if (eta < 60) return `${Math.round(eta)} seconds left`;
+  const m = Math.round(eta / 60);
+  return m === 1 ? "About a minute left" : `About ${m} minutes left`;
+}
+function host(u) { try { const x = new URL(u); return x.host.replace(/^www\./, "") + x.pathname.replace(/\/$/, ""); } catch { return u; } }
+
+/* Pick a vivid, legible accent out of the thumbnail. */
+function accentFrom(img) {
+  try {
+    const c = document.createElement("canvas"); c.width = 48; c.height = 27;
+    const x = c.getContext("2d"); x.drawImage(img, 0, 0, 48, 27);
+    const d = x.getImageData(0, 0, 48, 27).data;
+    let r = 0, g = 0, b = 0, w = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const R = d[i] / 255, G = d[i + 1] / 255, B = d[i + 2] / 255;
+      const mx = Math.max(R, G, B), mn = Math.min(R, G, B), l = (mx + mn) / 2;
+      const s = mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1));
+      const wt = s * s * (1 - Math.abs(l - .5) * 1.8) + 1e-4;
+      r += R * wt; g += G * wt; b += B * wt; w += wt;
+    }
+    let [h, s] = rgbToHsl(r / w, g / w, b / w);
+    if (s < .12) return null;                       // greyscale thumbnail: keep default
+    s = Math.max(s, .62);
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    return `hsl(${Math.round(h * 360)} ${Math.round(s * 100)}% ${dark ? 62 : 50}%)`;
+  } catch { return null; }
+}
+function rgbToHsl(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h / 6, s, l];
+}
+function setAccent(color) {
+  const root = document.documentElement.style;
+  if (!color) { root.removeProperty("--accent"); root.removeProperty("--accent-ink"); return; }
+  root.setProperty("--accent", color);
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  root.setProperty("--accent-ink", dark ? "#0d1020" : "#fff");
+}
+
+/* ---------- views ---------- */
+function show(id, on) { $(id).hidden = !on; }
+function showError(msg, hint) {
+  $("error-msg").textContent = msg;
+  $("error-hint").textContent = hint || "";
+  show("error", true);
+}
+const cleanError = (m) => m.replace(/^\[[^\]]+\]\s*[^:\s]+:\s*/, "");
+function hintFor(msg) {
+  const m = msg.toLowerCase();
+  if (/sign in|log in|login|private|members|age|cookies|confirm you/.test(m))
+    return "This one needs an account. Pick the browser you're signed in with under “Sign in with” and try again.";
+  if (/unsupported url/.test(m)) return "This site isn't supported, or the link doesn't point to a video page.";
+  if (/drm/.test(m)) return "This video is copy-protected (DRM) and can't be saved.";
+  if (/network|timed out|resolve/.test(m)) return "Check your internet connection and try again.";
+  return "";
+}
+function setShot(state) {
+  const shot = $("shot");
+  shot.classList.remove("running", "done", "loading");
+  if (state) shot.classList.add(state);
+  show("ov-run", state === "running");
+  $("ov-done").hidden = state !== "done";
+}
+function setProgress(p) { $("shot").style.setProperty("--p", p); $("pct").textContent = Math.floor(p * 100); }
+
+function renderInfo(info) {
+  const card = $("card");
+  card.classList.remove("enter"); void card.offsetWidth; card.classList.add("enter");
+  $("title").textContent = info.title;
+  const by = [info.uploader, info.domain].filter(Boolean);
+  $("byline").textContent = by.length === 2 ? `${by[0]} on ${by[1]}` : by[0] || "";
+  $("len").textContent = clock(info.duration);
+  show("len", !!info.duration);
+  const amb = $("ambient");
+  if (info.thumb) {
+    show("ph", false);
+    for (const id of ["img-base", "img-color"]) $(id).src = info.thumb;
+    $("img-base").hidden = $("img-color").hidden = false;
+    $("img-base").onload = () => setAccent(accentFrom($("img-base")));
+    amb.classList.remove("on"); amb.src = info.thumb; amb.onload = () => amb.classList.add("on");
+  } else {
+    $("img-base").hidden = $("img-color").hidden = true;
+    show("ph", true); setAccent(null); amb.classList.remove("on");
+  }
+}
+
+/* ---------- flow ---------- */
+let probeSeq = 0;
+async function find(url) {
+  url = url.trim();
+  if (!url || S.job) return;
+  if (!isLink(url)) { showError("That doesn't look like a web link.", "Copy the address from your browser's address bar and paste it here."); return; }
+  $("url").value = url; S.url = url; S.info = null;
+  const seq = ++probeSeq;
+  show("hello", false); show("error", false); show("chip", false); show("controls", false); show("dl", false);
+  show("card", true); setShot("loading"); setProgress(0);
+  $("img-base").hidden = $("img-color").hidden = true; show("ph", false); show("len", false);
+  $("title").innerHTML = '<span class="skeleton" style="width:72%"></span>';
+  $("byline").innerHTML = '<span class="skeleton" style="width:38%;height:14px;margin-top:8px"></span>';
+  $("go").disabled = true;
+  await whenReady;
+  const info = await api.probe(url, $("cookies").value, audioMode());
+  if (seq !== probeSeq) return;
+  $("go").disabled = false;
+  setShot(null);
+  if (info.error) {
+    show("card", false); showError(cleanError(info.error), hintFor(info.error));
+    show("controls", true);  // keep "Sign in with" reachable; changing it retries
+    return;
+  }
+  S.info = info; renderInfo(info);
+  show("controls", true); show("dl", true); updateDlLabel();
+}
+
+function updateDlLabel() {
+  if (S.job) return;
+  $("dl").textContent = audioMode() ? "Download audio" : "Download video";
+}
+
+async function download() {
+  if (!S.info || S.job) return;
+  const job = String(Date.now());
+  const sizes = audioMode() ? [null] : (S.info.sizes || [null]);
+  const known = sizes.every((n) => n > 0);
+  S.weights = known ? sizes.map((n) => n / sizes.reduce((a, b) => a + b, 0))
+    : sizes.length === 2 ? [.88, .12] : sizes.map(() => 1 / sizes.length);
+  Object.assign(S, { job, stream: -1, overall: 0, file: null, audio: audioMode() });
+  $("log").textContent = ""; show("log-box", true); show("error", false);
+  setProgress(0); setShot("running"); $("rate").textContent = "Starting…";
+  $("dl").textContent = "Cancel"; $("dl").classList.replace("primary", "quiet");
+  $("go").disabled = true; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = true;
+  const r = await api.download(job, S.url, $("cookies").value, S.audio);
+  if (r && r.error) finish({ ok: false, error: r.error });
+}
+
+function finish(ev) {
+  const ok = ev.ok;
+  const info = S.info;
+  S.job = null;
+  $("dl").classList.replace("quiet", "primary"); updateDlLabel();
+  $("go").disabled = false; for (const el of document.querySelectorAll(".controls input, .controls select")) el.disabled = false;
+  if (ok) {
+    setProgress(1); setShot("done");
+    $("done-text").textContent = S.audio ? "Audio downloaded" : "Video downloaded";
+    addRecent(info, S.file);
+  } else {
+    setShot(null); setProgress(0);
+    if (ev.cancelled) return;
+    const msg = ev.error || S.lastError || "The download stopped unexpectedly.";
+    showError(cleanError(msg), hintFor(msg));
+  }
+}
+
+/* Events streamed from Python while a download runs. */
+window.vdl = {
+  event(job, ev) {
+    if (ev.line) {
+      const log = $("log");
+      log.textContent += ev.line + "\n";
+      if (log.textContent.length > 60000) log.textContent = log.textContent.slice(-40000);
+      log.scrollTop = log.scrollHeight;
+    }
+    if (job !== S.job) return;
+    if (ev.kind === "stream") S.stream = Math.min(S.stream + 1, S.weights.length - 1);
+    else if (ev.kind === "progress" && ev.total) {
+      const i = Math.max(S.stream, 0);
+      const base = S.weights.slice(0, i).reduce((a, b) => a + b, 0);
+      const p = Math.min(.99, base + S.weights[i] * (ev.done / ev.total));
+      S.overall = Math.max(S.overall, p);
+      setProgress(S.overall);
+      const left = timeLeft(ev.eta), speed = ev.speed ? `${bytes(ev.speed)}/s` : "";
+      $("rate").textContent = left && speed ? `${left} at ${speed}` : left || speed;
+    }
+    else if (ev.kind === "finishing") { $("rate").textContent = S.audio ? "Converting to MP3…" : "Putting video and sound together…"; S.overall = Math.max(S.overall, .99); setProgress(S.overall); }
+    else if (ev.kind === "file") S.file = ev.path;
+    else if (ev.kind === "error") S.lastError = ev.message;
+    else if (ev.kind === "done") finish(ev);
+  },
+};
+
+function addRecent(info, path) {
+  const li = document.createElement("li");
+  const thumb = document.createElement(info.thumb ? "img" : "div");
+  thumb.className = "thumb"; if (info.thumb) { thumb.src = info.thumb; thumb.alt = ""; }
+  const box = document.createElement("div"); box.className = "name";
+  const t = document.createElement("div"); t.textContent = info.title;
+  const small = document.createElement("small");
+  small.textContent = [S.audio ? "MP3" : "MP4", clock(info.duration)].filter(Boolean).join(", ");
+  box.append(t, small);
+  const b = document.createElement("button"); b.className = "btn quiet"; b.type = "button"; b.textContent = "Show in Finder";
+  b.onclick = () => path ? api.reveal(path) : api.open_folder();
+  li.append(thumb, box, b);
+  $("recent-list").prepend(li); show("recent", true);
+}
+
+/* ---------- clipboard, paste, drop ---------- */
+async function checkClipboard() {
+  await whenReady;
+  const clip = (await api.clipboard()) || "";
+  const fresh = isLink(clip) && clip.trim() !== S.url && !S.job;
+  if (fresh) $("chip-host").textContent = host(clip.trim());
+  $("chip").onclick = () => find(clip);
+  show("chip", fresh);
+}
+window.addEventListener("focus", checkClipboard);
+checkClipboard();
+
+$("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const url = $("url").value.trim();
+  if (S.info && url === S.url && !S.job) download(); else find(url);
+});
+$("cookies").addEventListener("change", () => { if (!S.info && S.url && !S.job) find(S.url); });
+$("url").addEventListener("paste", (e) => {
+  const text = e.clipboardData.getData("text");
+  if (isLink(text)) { e.preventDefault(); find(text); }
+});
+document.addEventListener("paste", (e) => {
+  if (e.target === $("url")) return;
+  const text = e.clipboardData.getData("text");
+  if (isLink(text)) find(text);
+});
+$("dl").addEventListener("click", () => (S.job ? api.cancel(S.job) : download()));
+$("reveal").addEventListener("click", () => (S.file ? api.reveal(S.file) : api.open_folder()));
+$("open-folder").addEventListener("click", () => whenReady.then(() => api.open_folder()));
+for (const el of document.querySelectorAll("input[name=fmt]")) el.addEventListener("change", () => {
+  updateDlLabel();
+  if (S.info && !S.job && $("shot").classList.contains("done")) setShot(null);
+});
+
+let dragDepth = 0;
+document.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dropping"); });
+document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dropping"); } });
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => {
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("dropping");
+  const text = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain")).split("\n")[0];
+  if (text) find(text);
+});
+</script>
+</body>
+</html>
