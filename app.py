@@ -27,7 +27,7 @@ iframe{width:100%;height:360px;border:1px solid #ccc;margin-top:16px}</style>
 &nbsp;<label><input type="checkbox" name="audio"> audio only (mp3)</label></p>
 <button>Download</button></form>
 <iframe name="log"></iframe>
-<p>Saves to <code>%s</code></p>"""
+<p>Saves to <code>{OUT}</code></p>"""
 
 
 def build_cmd(url, cookies="", audio=False):
@@ -46,7 +46,7 @@ def build_cmd(url, cookies="", audio=False):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self._send(200, PAGE % html.escape(str(OUT_DIR)))
+        self._send(200, PAGE.replace("{OUT}", html.escape(str(OUT_DIR))))
 
     def do_POST(self):
         # Block other websites from POSTing to this local server (CSRF).
@@ -81,6 +81,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def demo():
+    assert "{OUT}" in PAGE and "<h1>" in PAGE
     assert build_cmd("https://x.com/v")[-2:] == ["--", "https://x.com/v"]
     assert "-x" in build_cmd("https://x.com/v", audio=True)
     assert "--cookies-from-browser" in build_cmd("https://x.com/v", "safari")
