@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds ~/Applications/Video DL.app: a double-clickable launcher for app.py.
+# Builds /Applications/Video DL.app: a double-clickable launcher for app.py.
 # Re-run after moving this folder. First run also sets up .venv.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
-APP="${1:-$HOME/Applications/Video DL.app}"
+APP="${1:-/Applications/Video DL.app}"
 
 [ -x "$DIR/.venv/bin/python" ] || { python3 -m venv "$DIR/.venv" && "$DIR/.venv/bin/pip" install -q pywebview; }
 
